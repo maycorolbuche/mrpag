@@ -622,3 +622,47 @@ test('nova tentativa enfileirada antes da atualização preserva o corpo origina
   assert.match(f.messages[0].text, /^Você recebeu uma cobrança Pix pelo MR Pag\./);
   assert.match(f.messages[0].text, /Consulte a cobrança:\nhttps:/);
 });
+
+test('recorrências exibem badges com apenas os ciclos vencidos e pendentes de cada série', async t => {
+  const f = await setup(t);
+  await configure(f);
+  await createCharge(f);
+  const series = [];
+  for (const description of ['Em dia teste', 'Um atraso teste', 'Três atrasos teste']) {
+    const id = crypto.randomUUID();
+    series.push(id);
+    const result = await post(f.agent, '/charges/recurring/new', '/charges/recurring', {
+      request_id: id, customer_id: '1', description, amount: '49,90',
+      interval_months: '1', first_due: notificationDate(1), lead_days: '0',
+    });
+    assert.equal(result.status, 303);
+  }
+  const addCycle = async (seriesId, status, days) => {
+    await f.db.prepare(`INSERT INTO charges(id,account_id,customer_id,integration_id,description,amount_cents,
+      due_date,provider_payload,created_at,recurring_series_id,status)
+      SELECT ?,account_id,customer_id,integration_id,description,amount_cents,?,provider_payload,created_at,?,?
+      FROM charges WHERE id=?`)
+      .bind(crypto.randomUUID(), notificationDate(days), seriesId, status, chargeId).run();
+  };
+  await addCycle(series[0], 'paid', -1);
+  await addCycle(series[0], 'cancelled', -2);
+  await addCycle(series[0], 'pending', 0);
+  await addCycle(series[0], 'pending', 1);
+  await addCycle(series[0], 'creation_error', -3);
+  await addCycle(series[1], 'pending', -1);
+  await addCycle(series[2], 'pending', -1);
+  await addCycle(series[2], 'expired', -2);
+  await addCycle(series[2], 'pending', -3);
+  await f.db.prepare("UPDATE charges SET due_date=? WHERE id=?").bind(notificationDate(-5), chargeId).run();
+  const page = await f.agent.request('/charges');
+  assert.equal(page.status, 200);
+  for (const [index, label, color] of [[0, 'Em dia', 'info'], [1, '1 em atraso', 'danger'], [2, '3 em atraso', 'danger']]) {
+    const row = page.text.match(new RegExp('<tr><td><a href="/charges/recurring/' + series[index] + '"[\\s\\S]*?</tr>'))?.[0];
+    assert.ok(row);
+    assert.ok(row.includes('class="badge text-bg-' + color + '">' + label + '</span>'));
+  }
+  await f.db.prepare("UPDATE charges SET status='paid' WHERE recurring_series_id=?").bind(series[1]).run();
+  const updated = await f.agent.request('/charges');
+  const row = updated.text.match(new RegExp('<tr><td><a href="/charges/recurring/' + series[1] + '"[\\s\\S]*?</tr>'))?.[0];
+  assert.ok(row.includes('class="badge text-bg-info">Em dia</span>'));
+});
