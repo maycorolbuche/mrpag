@@ -32,10 +32,12 @@ function decorate(row) {
 export async function listRecurringCharges(db, accountId, offset) {
   const { results } = await db.prepare(`SELECT r.*,u.name AS customer_name,
     EXISTS (SELECT 1 FROM charges c WHERE c.recurring_series_id=r.id AND c.provider_id IS NULL
-      AND c.status IN ('creating','creation_error') AND c.created_at<?) AS emission_review
+      AND c.status IN ('creating','creation_error') AND c.created_at<?) AS emission_review,
+    (SELECT COUNT(*) FROM charges c WHERE c.recurring_series_id=r.id AND c.account_id=r.account_id
+      AND c.status IN ('pending','expired') AND c.due_date<?) AS overdue_count
     FROM charge_recurring_series r
     JOIN customers u ON u.id=r.customer_id AND u.account_id=r.account_id WHERE r.account_id=?
-    ORDER BY r.status='ended',r.next_issue_date,r.id LIMIT 26 OFFSET ?`).bind(Date.now() - maximumRetryAge, accountId, offset).all();
+    ORDER BY r.status='ended',r.next_issue_date,r.id LIMIT 26 OFFSET ?`).bind(Date.now() - maximumRetryAge, businessDate(new Date()), accountId, offset).all();
   return results.map(decorate);
 }
 
